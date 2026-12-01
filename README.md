@@ -17,6 +17,39 @@ Petite application macOS native : on lui donne un export Excel (.xlsx) du journa
 
   Sans ces variables, rien ne change.
 
+## Installation sur un autre Mac
+
+1. Télécharger `JournalAppels.zip` (page Releases du dépôt `tourneur-maxime/journal-appels`) et le dézipper (double-clic).
+2. **Avant le premier lancement**, déplacer `JournalAppels.app` avec le Finder dans le dossier **Applications de votre compte** (`~/Applications` : dossier « Applications » dans votre dossier personnel, à créer s’il n’existe pas), ou dans le dossier Applications du Mac si vous en avez le droit. Sans droits administrateur, choisir `~/Applications` : l’application doit pouvoir se remplacer elle-même lors des mises à jour.
+3. Premier lancement : l’application est signée ad hoc et non notarisée (aucune licence développeur Apple), donc macOS la bloque au premier double-clic.
+   - Double-cliquer l’application, fermer l’alerte (« OK » ou « Terminé », **pas** « Placer dans la corbeille ») ;
+   - ouvrir Réglages Système › Confidentialité et sécurité, descendre jusqu’au message sur Journal d’appels et cliquer **« Ouvrir quand même »**, puis confirmer « Ouvrir » (procédure décrite par Apple dans l’article « Open a Mac app from an unknown developer », support.apple.com/102445) ;
+   - macOS peut demander un mot de passe à cette étape ; nous n’avons pas vérifié s’il exige celui d’un administrateur. Si c’est le cas sur un Mac sans droits administrateur, ou si ce réglage est géré par le service informatique, une alternative qui ne demande aucun droit administrateur est, dans Terminal : `xattr -dr com.apple.quarantine ~/Applications/JournalAppels.app`.
+   - L’exception est mémorisée : les lancements suivants se font par simple double-clic.
+
+## Mises à jour
+
+- L’application intègre [Sparkle 2](https://sparkle-project.org) (licence MIT, texte dans `LICENSES/Sparkle.txt`, aussi copié dans l’application).
+- Elle consulte une fois par jour le flux `appcast.xml` de la branche `main` du dépôt public (`https://raw.githubusercontent.com/tourneur-maxime/journal-appels/main/appcast.xml`). Menu **Journal d’appels › Rechercher les mises à jour…** pour vérifier tout de suite. La version installée est affichée dans **Journal d’appels › À propos de Journal d’appels**.
+- Quand une version plus récente existe, Sparkle propose de l’installer ; l’archive téléchargée doit porter une signature EdDSA valide pour la clé publique inscrite dans l’application (`SUPublicEDKey`), vérifiée avant toute extraction. Sinon elle est rejetée et l’application reste dans sa version.
+- Une vérification qui échoue (hors ligne, flux injoignable ou invalide, signature fausse) ne gêne jamais le comptage : en arrière-plan elle est seulement journalisée ; demandée à la main, elle affiche un message.
+- Si l’application est ouverte depuis un emplacement qu’elle ne peut pas modifier (copie temporaire de Gatekeeper, image disque, dossier protégé comme Applications sans droits administrateur), aucune vérification automatique n’est lancée et le menu explique en français de la déplacer, par exemple dans `~/Applications`.
+- Le mode `--cli` et les auto-tests (`JOURNAL_APPELS_SELFTEST*`) ne démarrent jamais Sparkle ni aucun accès réseau.
+- La carte des points de défaillance de la mise à jour est en tête de `Sources/App/Updater.swift`.
+
+## Publier une version
+
+1. Mettre le nouveau numéro dans `VERSION` (source unique : il alimente `CFBundleShortVersionString` et `CFBundleVersion`), valider (commit).
+2. `./release.sh <version> [--notes "texte"]` : refuse de tourner si l’arbre git n’est pas propre, si `VERSION` diffère, ou si la version existe déjà (étiquette, entrée de `appcast.xml`). Il lance `./build.sh test`, copie l’archive dans `build/release/<version>/`, la signe avec `sign_update` (clé du trousseau), vérifie la signature et la taille, et ajoute l’entrée à `appcast.xml` (URL `https://github.com/tourneur-maxime/journal-appels/releases/download/v<version>/JournalAppels.zip`). Rien n’est publié : relire `git diff appcast.xml`.
+3. Pour publier : `git checkout -- appcast.xml`, puis `./release.sh <version> --publish` (refait l’étape 2, puis commit de l’appcast, étiquette `v<version>`, envoi de l’étiquette, `gh release create` avec l’archive signée, et enfin push de `main` : l’archive est en ligne avant que le flux ne l’annonce).
+- Au premier `sign_update`, macOS peut demander l’autorisation d’utiliser la clé du trousseau (fenêtre à l’écran) : répondre « Toujours autoriser ». Cette autorisation devrait rester valable tant que la version de Sparkle ne change pas (même binaire `sign_update`), ce qui n’a pas été vérifié.
+
+## Clé de signature des mises à jour
+
+- La clé privée EdDSA est dans le trousseau de session du Mac qui publie (entrée créée par `generate_keys` de Sparkle). Elle n’est ni dans le dépôt ni dans GitHub. La clé publique correspondante est `SUPublicEDKey` dans `Resources/Info.plist` ; `build/sparkle/bin/generate_keys -p` l’affiche (après un `./build.sh`).
+- **Sauvegarde** : `build/sparkle/bin/generate_keys -x cle-sparkle.txt`, ranger le contenu de ce fichier dans un gestionnaire de mots de passe, puis supprimer le fichier. Restauration sur un autre Mac : `generate_keys -f cle-sparkle.txt`.
+- **Perte de la clé** : l’application étant signée ad hoc (sans certificat Apple), la signature EdDSA est la seule preuve d’origine acceptée par Sparkle. Sans la clé, plus aucune mise à jour ne peut être acceptée par les applications déjà installées : chaque utilisateur devra télécharger et réinstaller la nouvelle version à la main (avec une nouvelle clé publique).
+
 ## Règles appliquées
 
 1. Seules les colonnes C (Type), I (Nom Appelé), J (SDA), K (Description), X (Tag) et Y (Note) sont lues pour le calcul, repérées par leur lettre. La colonne AB (Call Id) sert au contrôle des doublons. La ligne 1 n’est jamais comptée. Voir « Contrôle de la structure ».
@@ -71,12 +104,15 @@ Quand aucun de ces contrôles ne signale rien, la fenêtre, `--cli` et le CSV af
 
 ## Reconstruire
 
-Il suffit des Command Line Tools. Ni Xcode ni dépendance réseau ne sont nécessaires.
+Il suffit des Command Line Tools ; Xcode n’est pas nécessaire. La première construction télécharge une fois l’archive officielle de Sparkle (environ 16 Mo) dans `Vendor/` (ignoré par git) ; son SHA-256, épinglé dans `build.sh`, est vérifié avant toute extraction, à chaque construction (échec net s’il diffère).
 
 ```
-./build.sh          # compile (swiftc), dessine l’icône, assemble build/JournalAppels.app, signe ad hoc (codesign -s -), crée l’archive
+./build.sh          # Sparkle vérifié, compile (swiftc), dessine l’icône, assemble build/JournalAppels.app,
+                    # signe ad hoc (composants de Sparkle, framework, application), crée l’archive
 ./build.sh test     # idem, avec les tests automatisés (.xlsx synthétiques de Tests/make-fixtures.sh) avant l’archive
 ```
+
+`./build.sh test` est le gate à passer avant chaque commit.
 
 ## Organisation
 
@@ -86,7 +122,12 @@ Il suffit des Command Line Tools. Ni Xcode ni dépendance réseau ne sont néces
   - `CallCounter` : les règles.
   - `Structure` : l’en-tête de référence et les contrôles de structure.
   - `Report` : sortie texte et CSV.
-- `Sources/App/` : l’interface AppKit et le mode `--cli`.
+  - `UpdateSupport` : règles de mise à jour testables sans réseau (activation, emplacement modifiable, messages).
+- `Sources/App/` : l’interface AppKit et le mode `--cli` ; `Updater.swift` : Sparkle (menu, garde-fous, journal).
+- `VERSION` : numéro de version, source unique.
+- `appcast.xml` : flux des mises à jour, complété par `release.sh`.
+- `release.sh` : préparation (et, avec `--publish`, publication) d’une version.
+- `LICENSES/Sparkle.txt` : licence de Sparkle.
 - `Sources/Logo/Logo.swift` : le logo (combiné téléphonique et barres de comptage), dessiné par code avec CoreGraphics. Le même dessin sert à l’icône et à la fenêtre.
 - `build/JournalAppels.zip` : l’archive à envoyer.
   - Elle est supprimée au début de chaque construction et recréée seulement si la construction réussit (et, avec `test`, si les tests sont verts).
