@@ -156,8 +156,10 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
         log.error("Échec du téléchargement : \(error.localizedDescription, privacy: .public)")
     }
 
+    // Appelé quand l'outil d'installation a pris l'archive en charge, AVANT sa vérification EdDSA
+    // (constaté à l'essai : une archive mal signée passe ici puis est rejetée).
     func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) {
-        log.notice("Mise à jour vérifiée et extraite : \(item.versionString, privacy: .public)")
+        log.notice("Archive \(item.versionString, privacy: .public) remise à l’outil d’installation (vérification EdDSA, extraction)")
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
@@ -166,16 +168,19 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
                  immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        log.notice("Mise à jour \(item.versionString, privacy: .public) prête : installée à la fermeture")
+        // Appelé seulement après la vérification de la signature EdDSA de l'archive.
+        log.notice("Mise à jour \(item.versionString, privacy: .public) vérifiée et prête : installée à la fermeture")
         return false
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let e = error as NSError
+        if e.domain == SUSparkleErrorDomain && e.code == Int(SUError.noUpdateError.rawValue) { return }   // « à jour » : pas une erreur
         log.error("Mise à jour abandonnée : \(error.localizedDescription, privacy: .public)")
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
-        if let error = error {
+        if let error = error as NSError?, !(error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)) {
             log.notice("Cycle de mise à jour terminé avec erreur : \(error.localizedDescription, privacy: .public)")
         }
     }

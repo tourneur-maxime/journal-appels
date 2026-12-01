@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Journal d’appels</title>
+    <link>https://github.com/tourneur-maxime/journal-appels</link>
+    <description>Mises à jour de Journal d’appels (flux Sparkle).</description>
+    <language>fr</language>
+    <!-- release.sh insère chaque nouvelle version sous cette ligne, la plus récente en premier. Ne pas modifier cette ligne. -->
+  </channel>
+</rss>
