@@ -22,16 +22,25 @@
 	<string>Journal d’appels</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<!-- Les deux numéros de version sont remplacés par build.sh à partir du fichier VERSION (source unique). -->
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>0</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/tourneur-maxime/journal-appels/main/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>edYjifoysI5EPI7ig8fcfaRX8uoqyXiClccqbn8DZqw=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>L’application lit le fichier Excel que vous lui donnez pour compter les appels.</string>
 	<key>NSDocumentsFolderUsageDescription</key>

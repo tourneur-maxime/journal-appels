@@ -1,7 +1,7 @@
 import Foundation
 
 // Jeu de tests automatisés sur des classeurs synthétiques (Tests/make-fixtures.sh).
-// Usage : tests-runner <dossier-fixtures> <binaire-de-l-application>
+// Usage : tests-runner <dossier-fixtures> <binaire-de-l-application> [<version-attendue>]
 
 var failures = 0
 var passes = 0
@@ -12,7 +12,7 @@ func check(_ cond: Bool, _ name: String, _ detail: @autoclosure () -> String = "
 }
 
 let args = CommandLine.arguments
-guard args.count >= 3 else { print("usage : tests-runner <fixtures> <app-binary>"); exit(2) }
+guard args.count >= 3 else { print("usage : tests-runner <fixtures> <app-binary> [<version>]"); exit(2) }
 let dir = URL(fileURLWithPath: args[1])
 let appBinary = args[2]
 func fx(_ name: String) -> URL { dir.appendingPathComponent(name) }
@@ -361,6 +361,10 @@ do {
     let (code3, _, err3) = run(["--cli"])
     check(code3 == 2 && err3.contains("Usage"), "CLI : usage sans fichier, code 2")
 }
+
+// MARK: Mise à jour (sans réseau) : Tests/UpdateTests.swift
+
+runUpdateTests(appBinary: appBinary, expectedVersion: args.count >= 4 ? args[3] : nil, scratch: passTmp)
 
 // Pas de copie temporaire laissée (lecteur et binaire CLI), dans le dossier propre à la passe.
 check(tmpIsolated, "dossier temporaire isolé pour la passe", XLSXReader.tempRoot.path)

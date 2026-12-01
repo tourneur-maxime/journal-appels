@@ -3,10 +3,13 @@ import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: MainController!
+    private var updates: UpdateManager!
     private var pendingURLs: [URL] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller = MainController()
+        // Ni Sparkle ni réseau en auto-test (UpdatePolicy) ; jamais de fenêtre modale au lancement.
+        updates = UpdateManager()
         buildMenu()
         controller.showWindow()
         NSApp.activate(ignoringOtherApps: true)
@@ -27,6 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        let aboutItem = appMenu.addItem(withTitle: "À propos de Journal d’appels", action: #selector(showAbout(_:)), keyEquivalent: "")
+        aboutItem.target = self
+        let updateItem = appMenu.addItem(withTitle: "Rechercher les mises à jour…", action: #selector(UpdateManager.checkForUpdates(_:)), keyEquivalent: "")
+        updateItem.target = updates
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Masquer Journal d’appels", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quitter Journal d’appels", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -52,6 +60,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(editItem)
 
         NSApp.mainMenu = main
+    }
+
+    // Fenêtre « À propos » : version de l'application (fichier VERSION) et mention de Sparkle.
+    @objc func showAbout(_ sender: Any?) {
+        let credits = NSAttributedString(
+            string: "Mises à jour automatiques : Sparkle \(UpdateManager.sparkleVersion), licence MIT "
+                + "(texte complet dans l’application : Contents/Resources/LICENSES/Sparkle.txt).",
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                         .foregroundColor: NSColor.secondaryLabelColor])
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationVersion: UpdateManager.appVersion,
+            .version: "",
+            .credits: credits,
+        ])
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
 

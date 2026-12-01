@@ -1,0 +1,182 @@
+import AppKit
+import os
+import Sparkle
+
+// CARTE DES POINTS DE DÉFAILLANCE (écrite avant le code ; chaque point a une réponse).
+// Appels externes : Sparkle 2 (téléchargement HTTPS du flux appcast.xml puis de l'archive .zip,
+// vérification EdDSA, remplacement de l'application par l'outil Autoupdate, relance).
+// Règle : une vérification qui échoue n'empêche ni ne perturbe jamais le comptage (Sparkle travaille
+// en asynchrone, hors du fil d'analyse, et aucune fenêtre modale n'est ouverte au lancement) ;
+// une vérification demandée à la main n'échoue jamais en silence.
+//
+// | Point                                   | Effet                                              | Ce que voit l'utilisateur                                   |
+// |-----------------------------------------|----------------------------------------------------|-------------------------------------------------------------|
+// | Flux injoignable (hors ligne, DNS, 404, | vérification abandonnée, rien n'est téléchargé ;   | auto : rien (journal) ; à la main : alerte d'erreur de       |
+// |  GitHub indisponible, délai dépassé)    | nouvel essai au cycle suivant (24 h)               | Sparkle (« erreur… mise à jour »), le comptage continue      |
+// | Flux invalide (XML mal formé, version   | idem ; un élément incompatible (macOS, arm64) est  | auto : rien (journal) ; à la main : alerte d'erreur, ou      |
+// |  illisible, élément incompatible)       | ignoré                                             | « vous avez la dernière version » si aucun élément valable  |
+// | Signature EdDSA invalide ou absente     | archive rejetée AVANT extraction                   | auto : rien (journal) ; installation demandée : alerte      |
+// |                                         | (SUVerifyUpdateBeforeExtraction), puis supprimée ; | d'erreur de Sparkle ; l'application reste dans sa version   |
+// |                                         | l'application en place n'est pas touchée           |                                                             |
+// | Téléchargement interrompu (réseau,      | fichier partiel supprimé, application intacte      | auto : rien (journal), nouvel essai au cycle suivant ;      |
+// |  disque plein)                          |                                                    | à la main : alerte « échec du téléchargement »              |
+// | Emplacement non modifiable : transloquée| aucune vérification lancée (ni réseau ni           | auto : rien (journal) ; à la main : alerte en français      |
+// |  (Gatekeeper), volume en lecture seule, | téléchargement) : contrôle fait avant Sparkle et   | expliquant de déplacer l'application (~/Applications sans   |
+// |  dossier non modifiable (sans admin)    | dans updater(_:mayPerform:)                        | droits admin), voir UpdateLocation.message                  |
+// | Annulation par l'utilisateur (Annuler,  | session arrêtée, fichiers temporaires supprimés,   | la fenêtre de Sparkle se ferme ; rien d'autre               |
+// |  Plus tard, Ignorer cette version)      | application intacte                                |                                                             |
+// | Installation qui échoue (droits retirés,| l'ancienne version reste en place (remplacement    | alerte d'erreur de Sparkle si l'installation était demandée ;|
+// |  disque plein pendant le remplacement)  | par déplacement, annulé en cas d'échec)            | l'application continue de s'ouvrir dans l'ancienne version  |
+// | Relance qui échoue après installation   | la nouvelle version est installée mais pas rouverte| l'application ne se rouvre pas : l'ouvrir à la main ; la    |
+// |                                         |                                                    | version est visible dans « À propos de Journal d’appels »   |
+// | Sparkle ne démarre pas (framework       | erreur gardée ; aucune vérification automatique    | rien au lancement ; à la main : alerte en français avec la  |
+// |  abîmé, configuration invalide)         |                                                    | raison et le lien de téléchargement manuel                  |
+// | Mode --cli ou auto-test                 | aucun objet Sparkle créé (UpdatePolicy) : aucun    | sans objet ; le menu dit que les mises à jour sont          |
+// |  (JOURNAL_APPELS_SELFTEST*)             | accès réseau                                       | désactivées dans ce mode                                    |
+// | « Installer et relancer » pendant un    | l'application quitte : l'analyse en cours est      | l'application se ferme puis se rouvre dans la nouvelle      |
+// |  comptage                               | abandonnée (rien n'est écrit), à relancer          | version ; refaire le glisser-déposer                        |
+
+final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
+    static let manualDownloadURL = "https://github.com/tourneur-maxime/journal-appels/releases/latest"
+
+    private let log = Logger(subsystem: "fr.mtourneur.journal-appels", category: "mises-a-jour")
+    private let enabled: Bool
+    private var controller: SPUStandardUpdaterController?
+    private var started = false
+    private var startError: Error?
+
+    init(arguments: [String] = CommandLine.arguments,
+         environment: [String: String] = ProcessInfo.processInfo.environment) {
+        enabled = UpdatePolicy.updatesAllowed(arguments: arguments, environment: environment)
+        super.init()
+        log.notice("Lancement de la version \(Self.appVersion, privacy: .public)")
+        guard enabled else {
+            log.notice("Mises à jour désactivées pour ce lancement (mode test)")
+            return
+        }
+        // Démarrage manuel : SPUStandardUpdaterController.startUpdater() ouvrirait une alerte modale en cas d'échec.
+        controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+        if let problem = currentLocationProblem() {
+            log.notice("Emplacement non modifiable (\(String(describing: problem), privacy: .public)) : aucune vérification automatique")
+            return
+        }
+        startIfNeeded()
+    }
+
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    static var sparkleVersion: String {
+        Bundle(for: SPUUpdater.self).object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    private func currentLocationProblem() -> UpdateLocationProblem? {
+        UpdateLocation.problem(bundlePath: Bundle.main.bundlePath)
+    }
+
+    @discardableResult
+    private func startIfNeeded() -> Bool {
+        guard let c = controller else { return false }
+        if started { return true }
+        do {
+            try c.updater.start()
+            started = true
+            startError = nil
+            log.notice("Module de mise à jour démarré, flux : \(c.updater.feedURL?.absoluteString ?? "(aucun)", privacy: .public)")
+        } catch {
+            startError = error
+            log.error("Démarrage du module de mise à jour impossible : \(error.localizedDescription, privacy: .public)")
+        }
+        return started
+    }
+
+    // MARK: Menu « Rechercher les mises à jour… »
+
+    @objc func checkForUpdates(_ sender: Any?) {
+        guard enabled, let c = controller else {
+            alert("Mises à jour désactivées", "Les mises à jour sont désactivées pour ce lancement (mode d’auto-test).")
+            return
+        }
+        if let problem = currentLocationProblem() {
+            let m = UpdateLocation.message(for: problem)
+            alert(m.title, m.detail)
+            return
+        }
+        guard startIfNeeded() else {
+            let reason = startError?.localizedDescription ?? "raison inconnue"
+            alert("Recherche de mises à jour impossible",
+                  "Le module de mise à jour n’a pas pu démarrer (\(reason)).\n\n"
+                  + "Le comptage des appels n’est pas concerné. La dernière version peut être téléchargée à la main : "
+                  + Self.manualDownloadURL)
+            return
+        }
+        c.checkForUpdates(sender)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(checkForUpdates(_:)), started, let c = controller {
+            return c.updater.canCheckForUpdates   // grisé pendant une vérification en cours
+        }
+        return true   // sinon cliquable : le clic explique pourquoi rien ne peut être vérifié
+    }
+
+    private func alert(_ title: String, _ detail: String) {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = title
+        a.informativeText = detail
+        a.addButton(withTitle: "OK")
+        a.runModal()
+    }
+
+    // MARK: SPUUpdaterDelegate (garde-fou d'emplacement et journal)
+
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        guard let problem = currentLocationProblem() else { return }
+        let m = UpdateLocation.message(for: problem)
+        log.notice("Vérification refusée : emplacement non modifiable")
+        throw NSError(domain: "fr.mtourneur.journal-appels.mises-a-jour", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: m.title, NSLocalizedRecoverySuggestionErrorKey: m.detail])
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        log.notice("Mise à jour trouvée : \(item.displayVersionString, privacy: .public) (\(item.versionString, privacy: .public))")
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        log.notice("Aucune mise à jour plus récente")
+    }
+
+    func updater(_ updater: SPUUpdater, didDownloadUpdate item: SUAppcastItem) {
+        log.notice("Mise à jour téléchargée : \(item.versionString, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem, error: Error) {
+        log.error("Échec du téléchargement : \(error.localizedDescription, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) {
+        log.notice("Mise à jour vérifiée et extraite : \(item.versionString, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        log.notice("Installation de la mise à jour : \(item.versionString, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        log.notice("Mise à jour \(item.versionString, privacy: .public) prête : installée à la fermeture")
+        return false
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        log.error("Mise à jour abandonnée : \(error.localizedDescription, privacy: .public)")
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        if let error = error {
+            log.notice("Cycle de mise à jour terminé avec erreur : \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
