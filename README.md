@@ -35,7 +35,8 @@ Petite application macOS native : on lui donne un export Excel (.xlsx) du journa
 - Une vérification qui échoue (hors ligne, flux injoignable ou invalide, signature fausse) ne gêne jamais le comptage : en arrière-plan elle est seulement journalisée ; demandée à la main, elle affiche un message.
 - Si l’application est ouverte depuis un emplacement qu’elle ne peut pas modifier (copie temporaire de Gatekeeper, image disque, dossier protégé comme Applications sans droits administrateur), aucune vérification automatique n’est lancée et le menu explique en français de la déplacer, par exemple dans `~/Applications`.
 - Le mode `--cli` et les auto-tests (`JOURNAL_APPELS_SELFTEST*`) ne démarrent jamais Sparkle ni aucun accès réseau.
-- Sparkle est lié faiblement : si `Sparkle.framework` manque ou est abîmé dans l’application, elle démarre et compte quand même (fenêtre et `--cli`). Seul le menu de mise à jour indique alors que le module est indisponible.
+- Sparkle est lié faiblement : si `Sparkle.framework` manque ou est illisible dans l’application, elle démarre et compte quand même (fenêtre et `--cli`). Sa signature est aussi vérifiée avant tout usage : un framework dont une page de code a été altérée n’est pas utilisé. Dans ces cas, seul le menu de mise à jour indique que le module est indisponible.
+- Cas restant : si la page altérée est lue dès le chargement, macOS tue l’application avant qu’elle démarre, `--cli` compris. Il faut alors réinstaller l’application.
 - « Installer et relancer » pendant une analyse : la fermeture attend la fin de l’analyse.
 - La carte des points de défaillance de la mise à jour est en tête de `Sources/App/Updater.swift`.
 
@@ -47,8 +48,14 @@ Toutes les commandes se lancent depuis la racine du dépôt (le dossier qui cont
 2. `./release.sh <version> [--notes "texte"]` : refuse de tourner si l’arbre git n’est pas propre, si `VERSION` diffère, si la version existe déjà (étiquette, entrée de `appcast.xml`) ou si un fichier ressemblant à une clé privée (`cle-sparkle*`, `*.key`, `*.pem`, `*private*key*`, `*.seed`) se trouve dans le dépôt. Il lance `./build.sh test`, copie l’archive dans `build/release/<version>/`, la signe avec `sign_update` (clé du trousseau), vérifie la signature et la taille, et ajoute l’entrée à `appcast.xml` (URL `https://github.com/tourneur-maxime/journal-appels/releases/download/v<version>/JournalAppels.zip`). Rien n’est publié : relire `git diff appcast.xml`.
 3. Pour publier : `git checkout -- appcast.xml`, puis `./release.sh <version> --publish`.
 
+Avec ou sans `--publish`, `release.sh` refuse de tourner si l’adresse effective d’auteur ou de committeur ne finit pas par `@users.noreply.github.com`. Le contrôle couvre la configuration du dépôt, la configuration globale et les variables `GIT_AUTHOR_EMAIL` et `GIT_COMMITTER_EMAIL`. Ainsi, une adresse personnelle n’entre jamais dans un commit ou une étiquette publics.
+
 **Contrôles faits par `--publish` avant toute écriture en ligne**
-- `origin` doit désigner `tourneur-maxime/journal-appels` sur github.com et rien d’autre, en lecture comme en envoi. Le contrôle porte sur toutes les adresses de `origin`, `pushurl` comprise, après les réécritures `url.<x>.insteadOf` et `pushInsteadOf`. Aucune règle de réécriture ne doit viser cette adresse. Les envois se font ensuite vers l’adresse vérifiée, écrite en toutes lettres.
+- `origin` doit être `https://github.com/tourneur-maxime/journal-appels` (avec ou sans `.git`) et rien d’autre, en lecture comme en envoi.
+  - Le contrôle porte sur toutes les adresses de `origin`, `pushurl` comprise, après les réécritures `url.<x>.insteadOf` et `pushInsteadOf`. Aucune règle de réécriture ne doit viser cette adresse.
+  - Les adresses SSH sont refusées : en SSH, l’hôte réellement contacté dépend de `core.sshCommand`, `GIT_SSH_COMMAND` ou `~/.ssh/config`. Pour passer en HTTPS : `git remote set-url origin https://github.com/tourneur-maxime/journal-appels.git`.
+  - Les commandes git en ligne du script n’acceptent que HTTPS, avec vérification du certificat. Les réglages et variables SSH y sont neutralisés, et les identifiants sont fournis par `gh` (`gh auth git-credential`) pour ces seules commandes, sans modifier aucune configuration.
+  - Les envois se font vers l’adresse vérifiée, écrite en toutes lettres.
 - Si la configuration git demande de signer les commits ou les étiquettes, un essai de signature est fait. En cas d’échec (par exemple « Couldn’t find key in agent? »), le script s’arrête avec un message clair : charger la clé (`ssh-add`), puis relancer.
 - `gh` doit être connecté à github.com avec le compte `tourneur-maxime` ; toutes ses commandes visent explicitement l’hôte github.com (`GH_HOST` ne peut pas les rediriger).
 - La release ne doit pas exister. Une erreur de `gh` (réseau, dépôt introuvable) arrête le script ; elle n’est jamais prise pour « release absente ».
@@ -179,4 +186,4 @@ La carte détaillée est en tête de `Sources/Core/ZipReader.swift`. Chaque cas 
 - classeur sans feuille, ou feuille sans données ;
 - annulation (bouton « Annuler », ou dépôt d’un autre fichier pendant l’analyse).
 
-Le fichier est d’abord copié dans un dossier temporaire privé (`journal-appels-<pid>-<UUID>`). Cette copie est supprimée à la fin de l’analyse. Elle l’est aussi à la fermeture de l’application, même en pleine analyse. Si le processus est tué en pleine analyse, la copie est supprimée au lancement suivant (fenêtre ou `--cli`) : voir `Sources/Core/TempCleanup.swift`.
+Le fichier est d’abord copié dans un dossier temporaire privé (`journal-appels-<pid>-<UUID>`). Cette copie est supprimée à la fin de l’analyse. Elle l’est aussi à la fermeture de l’application, même en pleine analyse. Si le processus est tué en pleine analyse, la copie est supprimée au lancement suivant (fenêtre ou `--cli`). Une copie de l’ancien format (`journal-appels-<UUID>`, versions antérieures à 1.1.0) n’est supprimée que si elle a plus d’une heure, pour ne pas gêner une ancienne version en pleine analyse. Voir `Sources/Core/TempCleanup.swift`.
