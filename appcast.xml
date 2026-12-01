@@ -6,5 +6,15 @@
     <description>Mises à jour de Journal d’appels (flux Sparkle).</description>
     <language>fr</language>
     <!-- release.sh insère chaque nouvelle version sous cette ligne, la plus récente en premier. Ne pas modifier cette ligne. -->
+    <item>
+      <title>Version 1.1.0</title>
+      <pubDate>Tue, 01 Dec 2026 14:52:17 +0000</pubDate>
+      <sparkle:version>1.1.0</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description><![CDATA[<p>Première version publique, avec mises à jour automatiques intégrées.</p>]]></description>
+      <enclosure url="https://github.com/tourneur-maxime/journal-appels/releases/download/v1.1.0/JournalAppels.zip" length="2128621" type="application/octet-stream" sparkle:edSignature="X0m6M7P1Sq8SqQcTK8mt2WAE9P5ndBhtXSdnBU0BrbO7xkdoazSwmun4oTs0t07xw1aiFD/okh3HkkBMoc1XAQ=="/>
+    </item>
   </channel>
 </rss>
