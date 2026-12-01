@@ -35,19 +35,47 @@ Petite application macOS native : on lui donne un export Excel (.xlsx) du journa
 - Une vérification qui échoue (hors ligne, flux injoignable ou invalide, signature fausse) ne gêne jamais le comptage : en arrière-plan elle est seulement journalisée ; demandée à la main, elle affiche un message.
 - Si l’application est ouverte depuis un emplacement qu’elle ne peut pas modifier (copie temporaire de Gatekeeper, image disque, dossier protégé comme Applications sans droits administrateur), aucune vérification automatique n’est lancée et le menu explique en français de la déplacer, par exemple dans `~/Applications`.
 - Le mode `--cli` et les auto-tests (`JOURNAL_APPELS_SELFTEST*`) ne démarrent jamais Sparkle ni aucun accès réseau.
+- Sparkle est lié faiblement : si `Sparkle.framework` manque ou est abîmé dans l’application, elle démarre et compte quand même (fenêtre et `--cli`). Seul le menu de mise à jour indique alors que le module est indisponible.
+- « Installer et relancer » pendant une analyse : la fermeture attend la fin de l’analyse.
 - La carte des points de défaillance de la mise à jour est en tête de `Sources/App/Updater.swift`.
 
 ## Publier une version
 
+Toutes les commandes se lancent depuis la racine du dépôt (le dossier qui contient `build.sh`).
+
 1. Mettre le nouveau numéro dans `VERSION` (source unique : il alimente `CFBundleShortVersionString` et `CFBundleVersion`), valider (commit).
-2. `./release.sh <version> [--notes "texte"]` : refuse de tourner si l’arbre git n’est pas propre, si `VERSION` diffère, ou si la version existe déjà (étiquette, entrée de `appcast.xml`). Il lance `./build.sh test`, copie l’archive dans `build/release/<version>/`, la signe avec `sign_update` (clé du trousseau), vérifie la signature et la taille, et ajoute l’entrée à `appcast.xml` (URL `https://github.com/tourneur-maxime/journal-appels/releases/download/v<version>/JournalAppels.zip`). Rien n’est publié : relire `git diff appcast.xml`.
-3. Pour publier : `git checkout -- appcast.xml`, puis `./release.sh <version> --publish` (refait l’étape 2, puis commit de l’appcast, étiquette `v<version>`, envoi de l’étiquette, `gh release create` avec l’archive signée, et enfin push de `main` : l’archive est en ligne avant que le flux ne l’annonce).
-- Au premier `sign_update`, macOS peut demander l’autorisation d’utiliser la clé du trousseau (fenêtre à l’écran) : répondre « Toujours autoriser ». Cette autorisation devrait rester valable tant que la version de Sparkle ne change pas (même binaire `sign_update`), ce qui n’a pas été vérifié.
+2. `./release.sh <version> [--notes "texte"]` : refuse de tourner si l’arbre git n’est pas propre, si `VERSION` diffère, si la version existe déjà (étiquette, entrée de `appcast.xml`) ou si un fichier ressemblant à une clé privée (`cle-sparkle*`, `*.key`, `*.pem`, `*private*key*`, `*.seed`) se trouve dans le dépôt. Il lance `./build.sh test`, copie l’archive dans `build/release/<version>/`, la signe avec `sign_update` (clé du trousseau), vérifie la signature et la taille, et ajoute l’entrée à `appcast.xml` (URL `https://github.com/tourneur-maxime/journal-appels/releases/download/v<version>/JournalAppels.zip`). Rien n’est publié : relire `git diff appcast.xml`.
+3. Pour publier : `git checkout -- appcast.xml`, puis `./release.sh <version> --publish`.
+
+**Contrôles faits par `--publish` avant toute écriture en ligne**
+- `origin` doit désigner `tourneur-maxime/journal-appels` sur github.com et rien d’autre, en lecture comme en envoi. Le contrôle porte sur toutes les adresses de `origin`, `pushurl` comprise, après les réécritures `url.<x>.insteadOf` et `pushInsteadOf`. Aucune règle de réécriture ne doit viser cette adresse. Les envois se font ensuite vers l’adresse vérifiée, écrite en toutes lettres.
+- Si la configuration git demande de signer les commits ou les étiquettes, un essai de signature est fait. En cas d’échec (par exemple « Couldn’t find key in agent? »), le script s’arrête avec un message clair : charger la clé (`ssh-add`), puis relancer.
+- `gh` doit être connecté à github.com avec le compte `tourneur-maxime` ; toutes ses commandes visent explicitement l’hôte github.com (`GH_HOST` ne peut pas les rediriger).
+- La release ne doit pas exister. Une erreur de `gh` (réseau, dépôt introuvable) arrête le script ; elle n’est jamais prise pour « release absente ».
+- L’étiquette ne doit pas être en ligne. Une erreur de lecture arrête aussi le script.
+- Un envoi à blanc de `main` doit passer : il vérifie l’authentification et que `main` en ligne n’a pas avancé.
+
+**Étapes de publication, et reprise exacte si l’une échoue** (le script affiche aussi ces commandes)
+
+Ne relancez ni `build.sh` ni `release.sh` pendant une reprise : l’archive publiée doit être celle de `build/release/<version>/`, dont la signature est dans `appcast.xml`. `<adresse>` est l’adresse de `origin` affichée par le script.
+
+| Étape | Action | Si elle échoue |
+|---|---|---|
+| 1 | étiquette locale `v<version>` | rien n’est en ligne : `git checkout -- appcast.xml`, corriger, relancer `./release.sh <version> --publish` |
+| 2 | envoi de l’étiquette | rien n’est en ligne (vérifier que `git ls-remote <adresse> refs/tags/v<version>` n’affiche rien) : `git tag -d v<version>`, `git checkout -- appcast.xml`, corriger, relancer ; si l’étiquette est pourtant en ligne, reprendre comme à l’étape 3 |
+| 3 | `gh release create` avec l’archive signée | l’étiquette est en ligne et le flux n’annonce rien. `gh release view v<version> --repo github.com/tourneur-maxime/journal-appels`. Si la release est absente : `gh release create v<version> build/release/<version>/JournalAppels.zip --repo github.com/tourneur-maxime/journal-appels --verify-tag --title "Journal d’appels <version>" --notes "…"`. Si elle est incomplète : `gh release upload v<version> build/release/<version>/JournalAppels.zip --repo github.com/tourneur-maxime/journal-appels --clobber`. Puis `git add appcast.xml && git commit -m "Release v<version>" && git push <adresse> HEAD:refs/heads/main` |
+| 4 | contrôle de la taille de l’archive en ligne | comme l’étape 3, avec `gh release upload … --clobber` |
+| 5 | commit de `appcast.xml` | la release est en ligne et personne n’est encore mis à jour : corriger (par exemple `ssh-add`), puis `git add appcast.xml && git commit -m "Release v<version>"` et `git push <adresse> HEAD:refs/heads/main` |
+| 6 | envoi de `main` (le flux annonce la version) | `git push <adresse> HEAD:refs/heads/main` ; s’il est refusé parce que `main` a avancé : `git pull --rebase <adresse> main`, puis le même `git push` |
+
+**Accès au trousseau**
+- Au premier `sign_update`, macOS demande l’autorisation d’utiliser la clé du trousseau : répondre « Toujours autoriser ».
+- Accordée le 2026-12-01, cette autorisation tient après une reconstruction : `build.sh` ré-extrait le même binaire `sign_update`. Elle sera sans doute à redonner après un changement de version de Sparkle.
 
 ## Clé de signature des mises à jour
 
 - La clé privée EdDSA est dans le trousseau de session du Mac qui publie (entrée créée par `generate_keys` de Sparkle). Elle n’est ni dans le dépôt ni dans GitHub. La clé publique correspondante est `SUPublicEDKey` dans `Resources/Info.plist` ; `build/sparkle/bin/generate_keys -p` l’affiche (après un `./build.sh`).
-- **Sauvegarde** : `build/sparkle/bin/generate_keys -x cle-sparkle.txt`, ranger le contenu de ce fichier dans un gestionnaire de mots de passe, puis supprimer le fichier. Restauration sur un autre Mac : `generate_keys -f cle-sparkle.txt`.
+- **Sauvegarde**, toujours hors du dépôt : `build/sparkle/bin/generate_keys -x ~/cle-sparkle-journal-appels.txt`, ranger le contenu de ce fichier dans un gestionnaire de mots de passe, puis `rm ~/cle-sparkle-journal-appels.txt`. Restauration sur un autre Mac : recopier le contenu dans un fichier hors du dépôt, `generate_keys -f <ce fichier>`, puis supprimer le fichier. Par sécurité, `.gitignore` exclut `cle-sparkle*`, `*.key`, `*.pem`, `*private*key*` et `*.seed`, et `release.sh` refuse de tourner si un tel fichier est dans le dépôt.
 - **Perte de la clé** : l’application étant signée ad hoc (sans certificat Apple), la signature EdDSA est la seule preuve d’origine acceptée par Sparkle. Sans la clé, plus aucune mise à jour ne peut être acceptée par les applications déjà installées : chaque utilisateur devra télécharger et réinstaller la nouvelle version à la main (avec une nouvelle clé publique).
 
 ## Règles appliquées
@@ -123,6 +151,7 @@ Il suffit des Command Line Tools ; Xcode n’est pas nécessaire. La première c
   - `Structure` : l’en-tête de référence et les contrôles de structure.
   - `Report` : sortie texte et CSV.
   - `UpdateSupport` : règles de mise à jour testables sans réseau (activation, emplacement modifiable, messages).
+  - `TempCleanup` : nommage et purge des copies temporaires des classeurs.
 - `Sources/App/` : l’interface AppKit et le mode `--cli` ; `Updater.swift` : Sparkle (menu, garde-fous, journal).
 - `VERSION` : numéro de version, source unique.
 - `appcast.xml` : flux des mises à jour, complété par `release.sh`.
@@ -150,4 +179,4 @@ La carte détaillée est en tête de `Sources/Core/ZipReader.swift`. Chaque cas 
 - classeur sans feuille, ou feuille sans données ;
 - annulation (bouton « Annuler », ou dépôt d’un autre fichier pendant l’analyse).
 
-Le fichier est d’abord copié dans un dossier temporaire privé. Cette copie est supprimée à la fin de l’analyse.
+Le fichier est d’abord copié dans un dossier temporaire privé (`journal-appels-<pid>-<UUID>`). Cette copie est supprimée à la fin de l’analyse. Elle l’est aussi à la fermeture de l’application, même en pleine analyse. Si le processus est tué en pleine analyse, la copie est supprimée au lancement suivant (fenêtre ou `--cli`) : voir `Sources/Core/TempCleanup.swift`.
