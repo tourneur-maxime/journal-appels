@@ -29,12 +29,21 @@ import Sparkle
 // |  disque plein pendant le remplacement)  | par déplacement, annulé en cas d'échec)            | l'application continue de s'ouvrir dans l'ancienne version  |
 // | Relance qui échoue après installation   | la nouvelle version est installée mais pas rouverte| l'application ne se rouvre pas : l'ouvrir à la main ; la    |
 // |                                         |                                                    | version est visible dans « À propos de Journal d’appels »   |
-// | Sparkle ne démarre pas (framework       | erreur gardée ; aucune vérification automatique    | rien au lancement ; à la main : alerte en français avec la  |
-// |  abîmé, configuration invalide)         |                                                    | raison et le lien de téléchargement manuel                  |
+// | Sparkle.framework absent ou abîmé       | lié FAIBLEMENT (build.sh) : dyld ne le charge pas  | rien au lancement ; à la main : alerte en français (module  |
+// |  (binaire illisible, supprimé)          | et l'app démarre quand même ; sparkleLoaded faux : | absent ou abîmé, comptage non concerné, lien de             |
+// |                                         | aucun symbole de Sparkle touché. Prouvé : fenêtre  | téléchargement manuel)                                      |
+// |                                         | et --cli comptent (test « sans Sparkle »)          |                                                             |
+// | Sparkle ne démarre pas (configuration   | erreur de start() gardée ; aucune vérification     | rien au lancement ; à la main : alerte en français avec la  |
+// |  invalide : flux, clé publique)         | automatique                                        | raison et le lien de téléchargement manuel                  |
 // | Mode --cli ou auto-test                 | aucun objet Sparkle créé (UpdatePolicy) : aucun    | sans objet ; le menu dit que les mises à jour sont          |
 // |  (JOURNAL_APPELS_SELFTEST*)             | accès réseau                                       | désactivées dans ce mode                                    |
-// | « Installer et relancer » pendant un    | l'application quitte : l'analyse en cours est      | l'application se ferme puis se rouvre dans la nouvelle      |
-// |  comptage                               | abandonnée (rien n'est écrit), à relancer          | version ; refaire le glisser-déposer                        |
+// | « Installer et relancer » pendant un    | relance REPORTÉE jusqu'à la fin de l'analyse        | l'analyse se termine et s'affiche, puis l'application se    |
+// |  comptage                               | (shouldPostponeRelaunch) ; l'analyse annulée la     | ferme et se rouvre dans la nouvelle version                 |
+// |                                         | termine aussi                                      |                                                             |
+// | Fermeture pendant un comptage (Quitter, | applicationWillTerminate annule l'analyse et       | rien : l'analyse est abandonnée, aucune copie du classeur   |
+// |  installation à la fermeture)           | supprime les copies temporaires de ce processus    | ne reste dans le dossier temporaire                         |
+// | Arrêt brutal pendant un comptage (kill, | la copie temporaire du classeur reste jusqu'au      | rien ; la copie (données personnelles) est supprimée au     |
+// |  plantage, panne de courant)            | lancement suivant : TempCleanup.purge (pid mort)   | prochain lancement, fenêtre ou --cli                        |
 
 final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     static let manualDownloadURL = "https://github.com/tourneur-maxime/journal-appels/releases/latest"
@@ -44,6 +53,9 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     private var controller: SPUStandardUpdaterController?
     private var started = false
     private var startError: Error?
+    /// Une analyse est-elle en cours ? (fourni par AppDelegate) : la relance après installation attend sa fin.
+    var isBusy: () -> Bool = { false }
+    private var pendingRelaunch: (() -> Void)?
 
     init(arguments: [String] = CommandLine.arguments,
          environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -52,6 +64,12 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
         log.notice("Lancement de la version \(Self.appVersion, privacy: .public)")
         guard enabled else {
             log.notice("Mises à jour désactivées pour ce lancement (mode test)")
+            return
+        }
+        // Sparkle est lié faiblement (build.sh) : s'il manque ou ne se charge pas, aucun symbole de Sparkle
+        // n'est touché ; le comptage et --cli fonctionnent, la mise à jour est signalée indisponible.
+        guard Self.sparkleLoaded else {
+            log.error("Sparkle.framework absent ou non chargé : mises à jour indisponibles")
             return
         }
         // Démarrage manuel : SPUStandardUpdaterController.startUpdater() ouvrirait une alerte modale en cas d'échec.
@@ -67,8 +85,22 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
     }
 
+    /// Le framework a-t-il été chargé par dyld ? (seul test fait avant tout usage d'un symbole de Sparkle)
+    static var sparkleLoaded: Bool {
+        NSClassFromString("SPUStandardUpdaterController") != nil && NSClassFromString("SPUUpdater") != nil
+    }
+
     static var sparkleVersion: String {
-        Bundle(for: SPUUpdater.self).object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        guard sparkleLoaded else { return "indisponible" }
+        return Bundle(for: SPUUpdater.self).object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    /// Fin d'une analyse : une relance reportée (installation demandée pendant l'analyse) a lieu maintenant.
+    func analysisFinished() {
+        guard let relaunch = pendingRelaunch else { return }
+        pendingRelaunch = nil
+        log.notice("Analyse terminée : installation et relance reprises")
+        relaunch()
     }
 
     private func currentLocationProblem() -> UpdateLocationProblem? {
@@ -94,8 +126,15 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     // MARK: Menu « Rechercher les mises à jour… »
 
     @objc func checkForUpdates(_ sender: Any?) {
-        guard enabled, let c = controller else {
+        guard enabled else {
             alert("Mises à jour désactivées", "Les mises à jour sont désactivées pour ce lancement (mode d’auto-test).")
+            return
+        }
+        guard Self.sparkleLoaded, let c = controller else {
+            alert("Recherche de mises à jour impossible",
+                  "Le module de mise à jour (Sparkle.framework) est absent ou abîmé dans l’application.\n\n"
+                  + "Le comptage des appels n’est pas concerné. Retéléchargez la dernière version à la main : "
+                  + Self.manualDownloadURL)
             return
         }
         if let problem = currentLocationProblem() {
@@ -164,6 +203,15 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
 
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
         log.notice("Installation de la mise à jour : \(item.versionString, privacy: .public)")
+    }
+
+    // « Installer et relancer » pendant une analyse : la fermeture attend la fin de l'analyse (ou son annulation).
+    func updater(_ updater: SPUUpdater, shouldPostponeRelaunchForUpdate item: SUAppcastItem,
+                 untilInvokingBlock installHandler: @escaping () -> Void) -> Bool {
+        guard isBusy() else { return false }
+        pendingRelaunch = installHandler
+        log.notice("Installation de \(item.versionString, privacy: .public) reportée à la fin de l’analyse en cours")
+        return true
     }
 
     func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,

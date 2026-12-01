@@ -20,6 +20,9 @@ final class MainController: NSObject, NSMenuItemValidation {
     private let errorSource = TableSource(numericColumns: [0])
 
     private var token: CancellationToken?
+    /// Appelé sur le fil principal à la fin de chaque analyse (succès, erreur ou annulation).
+    var onAnalysisFinished: (() -> Void)?
+    var isAnalyzing: Bool { token != nil }
     private var result: AnalysisResult?
     private var generation = 0
 
@@ -212,6 +215,10 @@ final class MainController: NSObject, NSMenuItemValidation {
         token?.cancel()
     }
 
+    func cancelForTermination() {
+        token?.cancel()
+    }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(exportCSV(_:)) { return result != nil && token == nil }
         return true
@@ -249,6 +256,7 @@ final class MainController: NSObject, NSMenuItemValidation {
                 case .failure(let e): self.showError(e.description)
                 }
                 SelfTest.dump(self)
+                self.onAnalysisFinished?()
             }
         }
     }

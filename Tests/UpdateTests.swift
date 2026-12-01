@@ -18,7 +18,7 @@ private func tool(_ path: String, _ arguments: [String]) -> (Int32, String) {
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 
-func runUpdateTests(appBinary: String, expectedVersion: String?, scratch: URL) {
+func runUpdateTests(appBinary: String, expectedVersion: String?, scratch: URL, fixtureForCLI: String?) {
     // MARK: Politique : ni Sparkle ni réseau en --cli et en auto-test
     check(UpdatePolicy.updatesAllowed(arguments: ["JournalAppels"], environment: ["HOME": "/x"]),
           "mises à jour : permises en lancement normal")
@@ -129,4 +129,87 @@ func runUpdateTests(appBinary: String, expectedVersion: String?, scratch: URL) {
     check(loads.contains("path @executable_path/../Frameworks "), "liaison : rpath @executable_path/../Frameworks")
     let (_, archs) = tool("/usr/bin/lipo", ["-archs", appBinary])
     check(archs.trimmingCharacters(in: .whitespacesAndNewlines) == "arm64", "architecture arm64 seule", archs)
+    check(loads.range(of: #"cmd LC_LOAD_WEAK_DYLIB\n[^\n]*\n\s*name @rpath/Sparkle\.framework"#, options: .regularExpression) != nil,
+          "liaison : Sparkle lié faiblement (LC_LOAD_WEAK_DYLIB)")
+
+    // MARK: Sans Sparkle (absent ou abîmé) : --cli compte quand même
+    if let fixture = fixtureForCLI {
+        for variant in ["absent", "abîmé"] {
+            let copyRoot = scratch.appendingPathComponent("sans-sparkle-" + UUID().uuidString, isDirectory: true)
+            let copy = copyRoot.appendingPathComponent("JournalAppels.app")
+            try? fm.createDirectory(at: copyRoot, withIntermediateDirectories: true)
+            let (dittoCode, _) = tool("/usr/bin/ditto", [bundle.path, copy.path])
+            let copiedFW = copy.appendingPathComponent("Contents/Frameworks/Sparkle.framework")
+            if variant == "absent" {
+                try? fm.removeItem(at: copiedFW)
+            } else {
+                try? Data("pas un binaire".utf8).write(to: copiedFW.appendingPathComponent("Versions/B/Sparkle"))
+            }
+            let (code, out) = tool(copy.appendingPathComponent("Contents/MacOS/JournalAppels").path, ["--cli", fixture])
+            check(dittoCode == 0 && code == 0 && out.range(of: #"\nTOTAL\s+7\s+6\s+15\n"#, options: .regularExpression) != nil,
+                  "sans Sparkle (\(variant)) : --cli compte (7, 6, 15)", "code \(code) \(out.prefix(300))")
+            try? fm.removeItem(at: copyRoot)
+        }
+    } else {
+        check(false, "sans Sparkle : classeur synthétique fourni")
+    }
+}
+
+// MARK: Purge des copies temporaires de classeurs (TempCleanup)
+
+func runTempCleanupTests(scratch: URL, appBinary: String) {
+    let fm = FileManager.default
+    let root = scratch.appendingPathComponent("purge-" + UUID().uuidString, isDirectory: true)
+    let outside = scratch.appendingPathComponent("hors-purge-" + UUID().uuidString, isDirectory: true)
+    try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+    try? fm.createDirectory(at: outside, withIntermediateDirectories: true)
+    try? Data("témoin".utf8).write(to: outside.appendingPathComponent("garder.txt"))
+
+    // pid fictifs, vie injectée : aucune dépendance aux processus réels de la machine.
+    let me: Int32 = 4242, alive: Int32 = 5151, dead: Int32 = 6161
+    let isAlive: (Int32) -> Bool = { $0 == me || $0 == alive }
+    let deadDir = TempCleanup.directoryName(pid: dead)
+    let aliveDir = TempCleanup.directoryName(pid: alive)
+    let ownDir = TempCleanup.directoryName(pid: me)
+    let legacyDir = "journal-appels-" + UUID().uuidString
+    let testsDir = "journal-appels-tests-pass-" + UUID().uuidString
+    let oddDir = "journal-appels-12x-" + UUID().uuidString
+    let deadFile = TempCleanup.directoryName(pid: dead)          // fichier, pas dossier
+    let deadLink = TempCleanup.directoryName(pid: dead)          // lien symbolique vers un dossier extérieur
+    for d in [deadDir, aliveDir, ownDir, legacyDir, testsDir, oddDir] {
+        try? fm.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true)
+        try? Data("classeur".utf8).write(to: root.appendingPathComponent(d).appendingPathComponent("classeur.xlsx"))
+    }
+    try? Data("x".utf8).write(to: root.appendingPathComponent(deadFile))
+    try? fm.createSymbolicLink(at: root.appendingPathComponent(deadLink), withDestinationURL: outside)
+
+    check(TempCleanup.directoryName(pid: 77).range(of: #"^journal-appels-77-[0-9A-F-]{36}$"#, options: .regularExpression) != nil,
+          "purge : nom des copies = journal-appels-<pid>-<UUID>")
+    let removed = Set(TempCleanup.purge(root: root, ownPID: me, includeOwn: false, isAlive: isAlive))
+    func exists(_ n: String) -> Bool { fm.fileExists(atPath: root.appendingPathComponent(n).path) }
+    check(removed == [deadDir, legacyDir], "purge au lancement : seulement processus disparu et ancien format", "\(removed)")
+    check(exists(aliveDir) && exists(ownDir), "purge au lancement : copies d’un processus vivant et du processus courant gardées")
+    check(exists(testsDir) && exists(oddDir), "purge : noms non conformes jamais touchés (dossiers des tests compris)")
+    check(exists(deadFile) && exists(deadLink), "purge : fichier et lien symbolique au nom conforme non supprimés")
+    check(fm.fileExists(atPath: outside.appendingPathComponent("garder.txt").path), "purge : cible d’un lien symbolique intacte")
+    let removedAtQuit = TempCleanup.purge(root: root, ownPID: me, includeOwn: true, isAlive: isAlive)
+    check(removedAtQuit == [ownDir] && exists(aliveDir), "purge à la fermeture : copies du processus courant supprimées, autres gardées",
+          "\(removedAtQuit)")
+    check(TempCleanup.processIsAlive(getpid()), "purge : le processus courant est vu vivant (kill 0)")
+    try? fm.removeItem(at: root)
+    try? fm.removeItem(at: outside)
+    check(!fm.fileExists(atPath: root.path) && !fm.fileExists(atPath: outside.path), "purge : dossiers d’essai supprimés")
+
+    // Branchement réel : le binaire, lancé en --cli avec TMPDIR = dossier de la passe, purge au démarrage
+    // une copie orpheline (ancien format, sans pid : déterministe) et ne touche pas au reste.
+    let orphan = scratch.appendingPathComponent("journal-appels-" + UUID().uuidString, isDirectory: true)
+    let keep = scratch.appendingPathComponent("journal-appels-garder-" + UUID().uuidString, isDirectory: true)
+    try? fm.createDirectory(at: orphan, withIntermediateDirectories: true)
+    try? fm.createDirectory(at: keep, withIntermediateDirectories: true)
+    try? Data("classeur".utf8).write(to: orphan.appendingPathComponent("classeur.xlsx"))
+    let (code, _) = tool(appBinary, ["--cli"])
+    check(code == 2 && !fm.fileExists(atPath: orphan.path) && fm.fileExists(atPath: keep.path),
+          "purge : branchée au lancement du binaire (--cli)", "code \(code)")
+    try? fm.removeItem(at: orphan)
+    try? fm.removeItem(at: keep)
 }

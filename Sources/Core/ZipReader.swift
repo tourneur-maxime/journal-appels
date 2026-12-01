@@ -20,6 +20,7 @@ import Foundation
 // | Classeur sans feuille                   | aucun <sheet> / cible introuvable            | .noSheet                      |
 // | Feuille sans données (ligne 1 seule)    | aucune ligne de rang ≥ 2                    | .noData                       |
 // | Nom d'entrée suspect (jokers, "..")     | contrôle avant l'appel                      | .malformedXML                 |
+// Copie temporaire du classeur laissée par un arrêt en cours d'analyse : voir Sources/Core/TempCleanup.swift.
 // stdin du processus = /dev/null ; stderr redirigé vers /dev/null (jamais de tube non vidé) ;
 // stdout lu jusqu'à EOF AVANT waitUntilExit (pas d'interblocage sur un tube plein).
 

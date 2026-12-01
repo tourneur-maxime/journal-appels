@@ -95,8 +95,10 @@ fi
 echo "==> Compilation de l'application (version $APP_VERSION)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fr.lproj" "$APP/Contents/Frameworks" "$APP/Contents/Resources/LICENSES"
+# Liaison FAIBLE : sans Sparkle.framework (absent ou abîmé), l'application démarre et compte quand même.
 swiftc "${SWIFTFLAGS[@]}" \
-    -F "$SPARKLE_DIR" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
+    -F "$SPARKLE_DIR" -Xlinker -weak_framework -Xlinker Sparkle -Xfrontend -disable-autolink-framework -Xfrontend Sparkle \
+    -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
     "$ROOT"/Sources/Core/*.swift "$ROOT"/Sources/Logo/*.swift "$ROOT"/Sources/App/*.swift \
     -o "$APP/Contents/MacOS/JournalAppels"
 # ditto conserve les liens symboliques du framework (sinon sa signature casse).

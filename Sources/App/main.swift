@@ -28,6 +28,8 @@ func runCLI(_ args: [String]) -> Int32 {
 }
 
 let arguments = CommandLine.arguments
+// Copies temporaires de classeurs laissées par un processus arrêté en pleine analyse : supprimées.
+TempCleanup.purge()
 if arguments.contains("--cli") {
     exit(runCLI(arguments))
 }

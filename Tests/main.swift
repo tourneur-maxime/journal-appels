@@ -364,7 +364,9 @@ do {
 
 // MARK: Mise à jour (sans réseau) : Tests/UpdateTests.swift
 
-runUpdateTests(appBinary: appBinary, expectedVersion: args.count >= 4 ? args[3] : nil, scratch: passTmp)
+runUpdateTests(appBinary: appBinary, expectedVersion: args.count >= 4 ? args[3] : nil, scratch: passTmp,
+               fixtureForCLI: fx("main.xlsx").path)
+runTempCleanupTests(scratch: passTmp, appBinary: appBinary)
 
 // Pas de copie temporaire laissée (lecteur et binaire CLI), dans le dossier propre à la passe.
 check(tmpIsolated, "dossier temporaire isolé pour la passe", XLSXReader.tempRoot.path)

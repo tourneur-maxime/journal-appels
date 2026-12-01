@@ -40,7 +40,9 @@ public struct XLSXReader {
         // Copie privée et temporaire : unzip lit cette copie (fichier figé pendant la lecture,
         // pas de droit d'accès à demander pour le processus fils), supprimée à la fin.
         let fm = FileManager.default
-        let tmpDir = XLSXReader.tempRoot.appendingPathComponent("journal-appels-" + UUID().uuidString, isDirectory: true)
+        // Nom avec le pid : une copie laissée par un processus arrêté en cours d'analyse est purgée
+        // au lancement suivant (TempCleanup).
+        let tmpDir = XLSXReader.tempRoot.appendingPathComponent(TempCleanup.directoryName(), isDirectory: true)
         do {
             try fm.createDirectory(at: tmpDir, withIntermediateDirectories: false,
                                    attributes: [.posixPermissions: 0o700])

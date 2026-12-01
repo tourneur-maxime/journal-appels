@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller = MainController()
         // Ni Sparkle ni réseau en auto-test (UpdatePolicy) ; jamais de fenêtre modale au lancement.
         updates = UpdateManager()
+        updates.isBusy = { [weak self] in self?.controller.isAnalyzing ?? false }
+        controller.onAnalysisFinished = { [weak self] in self?.updates.analysisFinished() }
         buildMenu()
         controller.showWindow()
         NSApp.activate(ignoringOtherApps: true)
@@ -24,6 +26,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // Fermeture pendant une analyse (y compris « Installer et relancer ») : le defer qui supprime la copie
+    // temporaire du classeur ne s'exécuterait pas ; analyse annulée et copies de ce processus supprimées.
+    func applicationWillTerminate(_ notification: Notification) {
+        controller?.cancelForTermination()
+        TempCleanup.purge(includeOwn: true)
+    }
 
     private func buildMenu() {
         let main = NSMenu()
