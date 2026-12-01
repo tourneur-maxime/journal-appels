@@ -1,5 +1,6 @@
 import AppKit
 import os
+import Security
 import Sparkle
 
 // CARTE DES POINTS DE DÉFAILLANCE (écrite avant le code ; chaque point a une réponse).
@@ -29,10 +30,17 @@ import Sparkle
 // |  disque plein pendant le remplacement)  | par déplacement, annulé en cas d'échec)            | l'application continue de s'ouvrir dans l'ancienne version  |
 // | Relance qui échoue après installation   | la nouvelle version est installée mais pas rouverte| l'application ne se rouvre pas : l'ouvrir à la main ; la    |
 // |                                         |                                                    | version est visible dans « À propos de Journal d’appels »   |
-// | Sparkle.framework absent ou abîmé       | lié FAIBLEMENT (build.sh) : dyld ne le charge pas  | rien au lancement ; à la main : alerte en français (module  |
-// |  (binaire illisible, supprimé)          | et l'app démarre quand même ; sparkleLoaded faux : | absent ou abîmé, comptage non concerné, lien de             |
+// | Sparkle.framework absent ou illisible   | lié FAIBLEMENT (build.sh) : dyld ne le charge pas  | rien au lancement ; à la main : alerte en français (module  |
+// |  (supprimé, binaire remplacé)           | et l'app démarre quand même ; sparkleLoaded faux : | absent ou abîmé, comptage non concerné, lien de             |
 // |                                         | aucun symbole de Sparkle touché. Prouvé : fenêtre  | téléchargement manuel)                                      |
 // |                                         | et --cli comptent (test « sans Sparkle »)          |                                                             |
+// | Sparkle chargé mais page de code        | signature statique vérifiée (SecStaticCode, code   | rien au lancement ; à la main : même alerte (module abîmé)  |
+// |  altérée (signature invalide)           | imbriqué compris) AVANT tout appel à Sparkle : pas |                                                             |
+// |                                         | de contrôleur, aucun code de Sparkle exécuté.      |                                                             |
+// |                                         | Prouvé : pages profondes altérées -> la fenêtre    |                                                             |
+// |                                         | reste ouverte, --cli compte                        |                                                             |
+// | Page altérée lue dès le chargement      | CAS RESTANT : macOS tue le processus (SIGKILL)     | l'application ne s'ouvre pas, --cli non plus : la           |
+// |  (début de __text de Sparkle)           | avant main ; aucun code de l'app ne peut l'éviter  | réinstaller (archive de la page Releases)                   |
 // | Sparkle ne démarre pas (configuration   | erreur de start() gardée ; aucune vérification     | rien au lancement ; à la main : alerte en français avec la  |
 // |  invalide : flux, clé publique)         | automatique                                        | raison et le lien de téléchargement manuel                  |
 // | Mode --cli ou auto-test                 | aucun objet Sparkle créé (UpdatePolicy) : aucun    | sans objet ; le menu dit que les mises à jour sont          |
@@ -52,6 +60,8 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     private let enabled: Bool
     private var controller: SPUStandardUpdaterController?
     private var started = false
+    /// Sparkle chargé ET signature intacte (sinon aucun code de Sparkle n'est exécuté).
+    private var available = false
     private var startError: Error?
     /// Une analyse est-elle en cours ? (fourni par AppDelegate) : la relance après installation attend sa fin.
     var isBusy: () -> Bool = { false }
@@ -72,6 +82,14 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
             log.error("Sparkle.framework absent ou non chargé : mises à jour indisponibles")
             return
         }
+        // Une page de code altérée ferait tuer l'application par macOS dès que Sparkle l'exécuterait :
+        // la signature du framework (et de ses outils) est vérifiée AVANT tout appel à Sparkle.
+        let integrity = Self.sparkleSignatureStatus()
+        guard integrity == errSecSuccess else {
+            log.error("Sparkle.framework altéré (signature invalide, \(integrity)) : mises à jour indisponibles")
+            return
+        }
+        available = true
         // Démarrage manuel : SPUStandardUpdaterController.startUpdater() ouvrirait une alerte modale en cas d'échec.
         controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
         if let problem = currentLocationProblem() {
@@ -88,6 +106,17 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     /// Le framework a-t-il été chargé par dyld ? (seul test fait avant tout usage d'un symbole de Sparkle)
     static var sparkleLoaded: Bool {
         NSClassFromString("SPUStandardUpdaterController") != nil && NSClassFromString("SPUUpdater") != nil
+    }
+
+    /// Vérification statique de la signature de Contents/Frameworks/Sparkle.framework, code imbriqué compris
+    /// (XPC, Autoupdate, Updater.app), sans exécuter de code de Sparkle.
+    static func sparkleSignatureStatus() -> OSStatus {
+        guard let url = Bundle.main.privateFrameworksURL?.appendingPathComponent("Sparkle.framework") else { return errSecCSUnsigned }
+        var code: SecStaticCode?
+        let created = SecStaticCodeCreateWithPath(url as CFURL, [], &code)
+        guard created == errSecSuccess, let staticCode = code else { return created }
+        let flags = SecCSFlags(rawValue: SecCSFlags.RawValue(kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode))
+        return SecStaticCodeCheckValidity(staticCode, flags, nil)
     }
 
     static var sparkleVersion: String {
@@ -130,7 +159,7 @@ final class UpdateManager: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
             alert("Mises à jour désactivées", "Les mises à jour sont désactivées pour ce lancement (mode d’auto-test).")
             return
         }
-        guard Self.sparkleLoaded, let c = controller else {
+        guard available, let c = controller else {
             alert("Recherche de mises à jour impossible",
                   "Le module de mise à jour (Sparkle.framework) est absent ou abîmé dans l’application.\n\n"
                   + "Le comptage des appels n’est pas concerné. Retéléchargez la dernière version à la main : "

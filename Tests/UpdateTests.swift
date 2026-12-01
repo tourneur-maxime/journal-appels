@@ -171,28 +171,34 @@ func runTempCleanupTests(scratch: URL, appBinary: String) {
     let deadDir = TempCleanup.directoryName(pid: dead)
     let aliveDir = TempCleanup.directoryName(pid: alive)
     let ownDir = TempCleanup.directoryName(pid: me)
-    let legacyDir = "journal-appels-" + UUID().uuidString
+    let legacyDir = "journal-appels-" + UUID().uuidString          // ancien format, modifié il y a 2 h
+    let legacyRecent = "journal-appels-" + UUID().uuidString       // ancien format, modifié il y a 10 min
+    // Horloge injectée : date fixe, dates de modification posées relativement à elle.
+    let fixedNow = Date(timeIntervalSince1970: 2_000_000_000)
     let testsDir = "journal-appels-tests-pass-" + UUID().uuidString
     let oddDir = "journal-appels-12x-" + UUID().uuidString
     let deadFile = TempCleanup.directoryName(pid: dead)          // fichier, pas dossier
     let deadLink = TempCleanup.directoryName(pid: dead)          // lien symbolique vers un dossier extérieur
-    for d in [deadDir, aliveDir, ownDir, legacyDir, testsDir, oddDir] {
+    for d in [deadDir, aliveDir, ownDir, legacyDir, legacyRecent, testsDir, oddDir] {
         try? fm.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true)
         try? Data("classeur".utf8).write(to: root.appendingPathComponent(d).appendingPathComponent("classeur.xlsx"))
     }
+    try? fm.setAttributes([.modificationDate: fixedNow.addingTimeInterval(-7200)], ofItemAtPath: root.appendingPathComponent(legacyDir).path)
+    try? fm.setAttributes([.modificationDate: fixedNow.addingTimeInterval(-600)], ofItemAtPath: root.appendingPathComponent(legacyRecent).path)
     try? Data("x".utf8).write(to: root.appendingPathComponent(deadFile))
     try? fm.createSymbolicLink(at: root.appendingPathComponent(deadLink), withDestinationURL: outside)
 
     check(TempCleanup.directoryName(pid: 77).range(of: #"^journal-appels-77-[0-9A-F-]{36}$"#, options: .regularExpression) != nil,
           "purge : nom des copies = journal-appels-<pid>-<UUID>")
-    let removed = Set(TempCleanup.purge(root: root, ownPID: me, includeOwn: false, isAlive: isAlive))
+    let removed = Set(TempCleanup.purge(root: root, ownPID: me, includeOwn: false, isAlive: isAlive, now: fixedNow))
     func exists(_ n: String) -> Bool { fm.fileExists(atPath: root.appendingPathComponent(n).path) }
-    check(removed == [deadDir, legacyDir], "purge au lancement : seulement processus disparu et ancien format", "\(removed)")
+    check(removed == [deadDir, legacyDir], "purge au lancement : processus disparu et ancien format de plus d’une heure", "\(removed)")
+    check(exists(legacyRecent), "purge : ancien format modifié il y a moins d’une heure gardé (instance ancienne en cours)")
     check(exists(aliveDir) && exists(ownDir), "purge au lancement : copies d’un processus vivant et du processus courant gardées")
     check(exists(testsDir) && exists(oddDir), "purge : noms non conformes jamais touchés (dossiers des tests compris)")
     check(exists(deadFile) && exists(deadLink), "purge : fichier et lien symbolique au nom conforme non supprimés")
     check(fm.fileExists(atPath: outside.appendingPathComponent("garder.txt").path), "purge : cible d’un lien symbolique intacte")
-    let removedAtQuit = TempCleanup.purge(root: root, ownPID: me, includeOwn: true, isAlive: isAlive)
+    let removedAtQuit = TempCleanup.purge(root: root, ownPID: me, includeOwn: true, isAlive: isAlive, now: fixedNow)
     check(removedAtQuit == [ownDir] && exists(aliveDir), "purge à la fermeture : copies du processus courant supprimées, autres gardées",
           "\(removedAtQuit)")
     check(TempCleanup.processIsAlive(getpid()), "purge : le processus courant est vu vivant (kill 0)")
@@ -207,6 +213,7 @@ func runTempCleanupTests(scratch: URL, appBinary: String) {
     try? fm.createDirectory(at: orphan, withIntermediateDirectories: true)
     try? fm.createDirectory(at: keep, withIntermediateDirectories: true)
     try? Data("classeur".utf8).write(to: orphan.appendingPathComponent("classeur.xlsx"))
+    try? fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 946_684_800)], ofItemAtPath: orphan.path)  // an 2000
     let (code, _) = tool(appBinary, ["--cli"])
     check(code == 2 && !fm.fileExists(atPath: orphan.path) && fm.fileExists(atPath: keep.path),
           "purge : branchée au lancement du binaire (--cli)", "code \(code)")

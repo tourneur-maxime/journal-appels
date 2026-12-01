@@ -18,8 +18,10 @@ REPO="tourneur-maxime/journal-appels"
 GH_ACCOUNT="tourneur-maxime"
 # Hôte épinglé pour gh (GH_HOST ou une configuration ne peuvent pas rediriger vers un autre serveur).
 GH_REPO="github.com/$REPO"
-# Seules adresses acceptées pour origin (lecture ET envoi), après réécritures insteadOf/pushInsteadOf.
-ALLOWED_URL_RE='^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)tourneur-maxime/journal-appels(\.git)?/?$'
+# Seule adresse acceptée pour origin (lecture ET envoi), après réécritures insteadOf/pushInsteadOf.
+# HTTPS uniquement : en SSH, l'hôte réellement contacté dépendrait de core.sshCommand, GIT_SSH(_COMMAND)
+# ou ~/.ssh/config, que ce script ne peut pas contrôler ; en HTTPS, le certificat de github.com fait foi.
+ALLOWED_URL_RE='^https://github\.com/tourneur-maxime/journal-appels(\.git)?$'
 APPCAST="$ROOT/appcast.xml"
 MARKER="<!-- release.sh insère chaque nouvelle version sous cette ligne"
 
@@ -46,6 +48,14 @@ TAG="v$VERSION"
 
 echo "==> Contrôles préalables (aucune écriture)"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "pas dans un dépôt git."
+# Identité des commits et étiquettes publics : jamais une adresse personnelle. git var donne l'identité
+# effective (configuration locale ou globale, et variables GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL).
+NOREPLY_RE='<[^<>]+@users\.noreply\.github\.com> [0-9]+ [+-][0-9]{4}$'
+for IDENT_VAR in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+    IDENT="$(git var "$IDENT_VAR" 2>/dev/null)" || fail "identité git absente ($IDENT_VAR) : configurez user.email dans ce dépôt."
+    [[ "$IDENT" =~ $NOREPLY_RE ]] \
+        || fail "l'adresse effective de $IDENT_VAR n'est pas une adresse …@users.noreply.github.com (configuration du dépôt, globale ou variable GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL) ; corrigez : git config user.email <id>+<compte>@users.noreply.github.com"
+done
 # Fichier de clé privée oublié dans l'arbre (sauvegarde generate_keys -x) : jamais à côté du dépôt.
 SECRETS="$(find "$ROOT" -path "$ROOT/.git" -prune -o \( -iname 'cle-sparkle*' -o -iname '*.key' -o -iname '*.pem' \
     -o -iname '*private*key*' -o -iname '*.seed' \) -print)"
@@ -60,6 +70,16 @@ grep -qF "<sparkle:version>$VERSION</sparkle:version>" "$APPCAST" && fail "la ve
 
 PUSH_URL=""
 FETCH_URL=""
+GH_BIN=""
+# Commandes git en ligne : HTTPS seul (aucun autre protocole, certificat vérifié), identifiants fournis
+# par gh pour ces seules commandes (aucune configuration modifiée), réglages ssh et variables neutralisés.
+gitnet() {
+    env -u GIT_SSH -u GIT_SSH_COMMAND -u GIT_SSL_NO_VERIFY -u GIT_ASKPASS -u GIT_PROXY_COMMAND \
+        git -c protocol.allow=never -c protocol.https.allow=always -c http.sslVerify=true \
+            -c core.sshCommand=/usr/bin/false \
+            -c credential.helper= -c credential.https://github.com.helper= \
+            -c "credential.https://github.com.helper=!\"$GH_BIN\" auth git-credential" "$@"
+}
 if [ "$PUBLISH" = 1 ]; then
     [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || fail "--publish se lance depuis la branche main."
 
@@ -67,10 +87,10 @@ if [ "$PUBLISH" = 1 ]; then
     FETCH_URLS="$(git remote get-url --all origin 2>/dev/null)" || fail "aucun remote « origin »."
     PUSH_URLS="$(git remote get-url --push --all origin 2>/dev/null)" || fail "aucun remote « origin »."
     while IFS= read -r u; do
-        [[ "$u" =~ $ALLOWED_URL_RE ]] || fail "adresse de lecture de origin refusée : « $u » (seul $REPO est permis)."
+        [[ "$u" =~ $ALLOWED_URL_RE ]] || fail "adresse de lecture de origin refusée : « $u » (seule https://github.com/$REPO est permise)."
     done <<< "$FETCH_URLS"
     while IFS= read -r u; do
-        [[ "$u" =~ $ALLOWED_URL_RE ]] || fail "adresse d'envoi de origin refusée : « $u » (pushurl ou réécriture ; seul $REPO est permis)."
+        [[ "$u" =~ $ALLOWED_URL_RE ]] || fail "adresse d'envoi de origin refusée : « $u » (pushurl ou réécriture ; seule https://github.com/$REPO est permise)."
     done <<< "$PUSH_URLS"
     [ "$(wc -l <<< "$PUSH_URLS" | tr -d ' ')" = 1 ] || fail "origin a plusieurs adresses d'envoi : une seule est permise."
     PUSH_URL="$PUSH_URLS"
@@ -98,6 +118,7 @@ puis relancez. Rien n'a été écrit."
         || fail "gh n'est pas connecté à github.com (gh auth login), ou le réseau est indisponible."
     LOGIN="$(gh api --hostname github.com user --jq .login 2>&1)" || fail "gh ne peut pas lire le compte actif : $LOGIN"
     [ "$LOGIN" = "$GH_ACCOUNT" ] || fail "gh est connecté en « $LOGIN » ; attendu : $GH_ACCOUNT (gh auth switch)."
+    GH_BIN="$(command -v gh)"
 
     # 4. La release ne doit pas exister ; une erreur de gh n'est PAS lue comme « absente ».
     if RV_OUT="$(gh release view "$TAG" --repo "$GH_REPO" --json tagName 2>&1)"; then
@@ -108,14 +129,14 @@ puis relancez. Rien n'a été écrit."
 
     # 5. L'étiquette ne doit pas être en ligne (code 2 = absente ; autre code = erreur réseau).
     set +e
-    git ls-remote --exit-code "$FETCH_URL" "refs/tags/$TAG" >/dev/null 2>&1
+    gitnet ls-remote --exit-code "$FETCH_URL" "refs/tags/$TAG" >/dev/null 2>&1
     LS_CODE=$?
     set -e
     [ "$LS_CODE" != 0 ] || fail "l'étiquette $TAG existe déjà en ligne."
     [ "$LS_CODE" = 2 ] || fail "lecture du dépôt en ligne impossible (git ls-remote, code $LS_CODE)."
 
     # 6. Envoi possible (authentification, avance rapide de main) : essai à blanc, rien n'est écrit.
-    DRY="$(git push --dry-run --porcelain "$PUSH_URL" "HEAD:refs/heads/main" 2>&1)" \
+    DRY="$(gitnet push --dry-run --porcelain "$PUSH_URL" "HEAD:refs/heads/main" 2>&1)" \
         || fail "l'envoi de main serait refusé (authentification, ou main en ligne a avancé : git pull d'abord) :
 $DRY"
 
@@ -215,7 +236,7 @@ echo "==> Publication vers $PUSH_URL"
 echo "-- 1/6 étiquette locale $TAG"
 git tag -a "$TAG" -m "$TAG" HEAD || recover 1
 echo "-- 2/6 envoi de l'étiquette"
-git push "$PUSH_URL" "refs/tags/$TAG:refs/tags/$TAG" || recover 2
+gitnet push "$PUSH_URL" "refs/tags/$TAG:refs/tags/$TAG" || recover 2
 echo "-- 3/6 release GitHub avec l'archive signée"
 gh release create "$TAG" "$ZIP" --repo "$GH_REPO" --verify-tag \
     --title "Journal d’appels $VERSION" --notes "$NOTES" || recover 3
@@ -226,5 +247,5 @@ ONLINE_SIZE="$(gh release view "$TAG" --repo "$GH_REPO" --json assets \
 echo "-- 5/6 commit de appcast.xml"
 { git add appcast.xml && git commit -m "Release $TAG"; } || recover 5
 echo "-- 6/6 envoi de main (le flux annonce la version)"
-git push "$PUSH_URL" "HEAD:refs/heads/main" || recover 6
+gitnet push "$PUSH_URL" "HEAD:refs/heads/main" || recover 6
 echo "Publié : $TAG ($URL)"

@@ -7,7 +7,8 @@ import Foundation
 /// arrêt forcé), ce `defer` ne s'exécute pas : la copie resterait. D'où deux purges :
 /// - à la fermeture normale (applicationWillTerminate) : les dossiers de CE processus ;
 /// - au lancement (fenêtre et --cli) : les dossiers des processus qui n'existent plus, et ceux de
-///   l'ancien format sans pid (`journal-appels-<UUID>`, versions antérieures à 1.1.0).
+///   l'ancien format sans pid (`journal-appels-<UUID>`, versions antérieures à 1.1.0) modifiés il y a
+///   plus d'une heure (une instance ancienne en pleine analyse garde sa copie).
 /// Seuls les noms exactement conformes sont touchés (pas « journal-appels-tests-pass-… » des tests),
 /// les liens symboliques ne sont jamais suivis, et un pid vivant n'est jamais purgé par un autre processus.
 public enum TempCleanup {
@@ -42,23 +43,27 @@ public enum TempCleanup {
     /// (à n'utiliser qu'à la fermeture). Renvoie les noms supprimés.
     @discardableResult
     public static func purge(root: URL = XLSXReader.tempRoot, ownPID: Int32 = getpid(), includeOwn: Bool = false,
-                             isAlive: (Int32) -> Bool = TempCleanup.processIsAlive) -> [String] {
+                             isAlive: (Int32) -> Bool = TempCleanup.processIsAlive,
+                             now: Date = Date(), legacyMinimumAge: TimeInterval = 3600) -> [String] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: root.path) else { return [] }
         var removed: [String] = []
         for name in names.sorted() {
             guard let owner = owner(ofName: name) else { continue }
-            let shouldRemove: Bool
-            switch owner {
-            case .legacy: shouldRemove = true
-            case .process(let pid):
-                shouldRemove = pid == ownPID ? includeOwn : !isAlive(pid)
-            }
-            guard shouldRemove else { continue }
             let path = root.appendingPathComponent(name).path
             // Ni lien symbolique ni fichier : seulement un vrai dossier (lstat, sans suivre les liens).
             guard let attrs = try? fm.attributesOfItem(atPath: path),
                   attrs[.type] as? FileAttributeType == .typeDirectory else { continue }
+            let shouldRemove: Bool
+            switch owner {
+            case .legacy:
+                // Sans pid, on ne sait pas si son processus vit encore : seulement s'il est ancien.
+                let modified = attrs[.modificationDate] as? Date ?? now
+                shouldRemove = now.timeIntervalSince(modified) > legacyMinimumAge
+            case .process(let pid):
+                shouldRemove = pid == ownPID ? includeOwn : !isAlive(pid)
+            }
+            guard shouldRemove else { continue }
             if (try? fm.removeItem(atPath: path)) != nil { removed.append(name) }
         }
         return removed
