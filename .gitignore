@@ -18,3 +18,10 @@ xcuserdata/
 
 # Sparkle archive downloaded and verified by build.sh (not versioned)
 Vendor/
+
+# Private key backups (generate_keys -x) must never sit in the repository
+cle-sparkle*
+*.key
+*.pem
+*private*key*
+*.seed
